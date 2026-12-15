@@ -25,3 +25,7 @@ c5_pin_model_dump.txt
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Icarus Verilog simulation outputs
+/tb
+*.vcd

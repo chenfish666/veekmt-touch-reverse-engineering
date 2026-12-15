@@ -1,71 +1,102 @@
-# Reverse-Engineering an Undocumented I2C Touch Controller on FPGA
+# VEEK-MT 觸控螢幕的 FPGA 驅動（逆向工程）
 
-**從零逆向一顆無文件觸控晶片：DE2-115 + VEEK-MT 電容觸控 I2C 驅動實錄（24 個版本）**
+**繁體中文** | [English](README.en.md)
 
-> Every normal path was locked: the reference driver file was corrupted, the vendor IP was encrypted, the license had expired, and the working bitstream could not be decompiled. So I reverse-engineered the touch controller's I2C protocol from scratch — using only free tools (Quartus + its built-in SignalTap logic analyzer), falsifiable hypotheses, and 24 incremental hardware-tested versions — until a hand-written Verilog I2C master could read real coordinates from the panel.
+在 Terasic **DE2-115** 開發板上，不靠原廠 IP，用純 Verilog 讀出 **VEEK-MT** 電容觸控螢幕的座標。
+觸控控制晶片（Cypress CY8CTMG120-56）跑的是 Terasic 客製韌體，沒有公開的通訊規格，所以協定是從匯流排上的實際行為一步步量出來的。
 
-![demo](demo.gif)
+![觸控螢幕實機運作](demo.gif)
+
+*實機錄影：DE2-115 + VEEK-MT 的觸控運作畫面。*
 
 ---
 
-## English Summary
+## 為什麼要做這件事
 
-**Hardware:** Terasic DE2-115 (Cyclone IV EP4CE115F29, 50 MHz) + VEEK-MT 800×480 capacitive touch module (Cypress CY8CTMG120-56 PSoC, running Terasic's *custom* firmware — not stock TrueTouch).
+VEEK-MT 的觸控原本要靠 Terasic 提供的 IP 才能用，但在這個專案的環境裡，這條路走不通：
 
-**The problem:** No usable driver, no usable documentation. The provided reference file was corrupt, the official IP core was encrypted with an expired license, and the only known-working bitstream lives in flash and cannot be decompiled.
+- 手上那份觸控驅動檔損壞，打不開。
+- 光碟裡的官方 IP 是加密的，而授權檔已經失效，無法編譯。
+- 板上能動的舊設計只剩 bitstream，無法還原成 Verilog。
+- 觸控晶片上跑的是 Terasic 客製韌體，網路上查不到它的 I2C 協定。
 
-**What I did:** Wrote a Verilog I2C master from scratch and reverse-engineered the chip's protocol through 24 versioned, hypothesis-driven builds, observing results only through the board's switches, seven-segment displays, and LEDs (no console exists on bare-metal FPGA), plus SignalTap waveform captures.
+所以只能自己寫一個 I2C master，對著晶片做實驗，把協定試出來。
 
-**Key findings** (full details in the [reverse-engineered interface spec](docs/觸控晶片_I2C介面規格書_逆向工程版.md)):
+## 這個 repo 提供什麼
 
-| Finding | Value |
+依你的目的挑一份看：
+
+| 你想做的事 | 看這裡 |
 |---|---|
-| Real 7-bit I2C address | **0x08** (documentation claimed 0x24 — measurement beat the docs) |
-| Required bus speed | **~1 kHz** (100 kHz standard speed fails on this panel) |
-| SCL | must be **open-drain** with **clock-stretching** support — the chip actively holds SCL low (this single issue caused 18 failed versions) |
-| Read protocol | pointer-read (write register pointer 0x00 first) + per-read handshake (`rx0 ^ 0x80` written back) |
-| Coordinates | big-endian: `X = {rx3, rx4}`, `Y = {rx5, rx6}` |
-| Finger presence | the **INT line**, not coordinate changes (the chip latches the last coordinate after release) |
-| Debounce | retriggerable one-shot (~150 ms) — symmetric debounce never asserts on this noisy panel |
+| 手上有 DE2-115 + VEEK-MT，想直接讓觸控動起來 | [`rtl/`](rtl/)：兩個可直接接進專案的 Verilog 模組，整合方式見 [rtl/README.md](rtl/README.md) |
+| 想在別的平台（MCU、Linux、其他 FPGA）自己寫驅動 | [協定規格書](docs/觸控晶片_I2C介面規格書_逆向工程版.md)：暫存器、讀取流程、座標換算、實測測試向量，每條都標明是實測還是推測 |
+| 想知道協定是怎麼一步步試出來的 | [除錯過程全紀錄](docs/觸控螢幕從零到成功的工程之旅.md)：從 v1 到 v24，每一版的假設、實驗與結果，包含走錯的路 |
 
-The official Cypress cyttsp gen3 boot sequence turned out to be a **dead end** for this custom firmware; only the coordinate register layout coincidentally matches gen3.
+## 讓觸控動起來的關鍵條件
 
----
+下面是最終能穩定讀到座標的條件，除特別註明外都在實機上驗證過。細節與證據見[規格書](docs/觸控晶片_I2C介面規格書_逆向工程版.md)。
 
-## 這個 repo 有什麼
-
-| 路徑 | 內容 |
+| 項目 | 結論 |
 |---|---|
-| [`docs/觸控螢幕從零到成功的工程之旅.md`](docs/觸控螢幕從零到成功的工程之旅.md) | **完整除錯敘事**：v1→v24 每一版的假設、實驗、結果與轉折（含 SDA/SCL 競態、cyttsp 死路、位址掃描、時脈延伸轉捩點、握手機制、座標破解），附名詞辭典與各版本 SW/HEX/LEDG 對照表 |
-| [`docs/觸控晶片_I2C介面規格書_逆向工程版.md`](docs/觸控晶片_I2C介面規格書_逆向工程版.md) | **逆向工程版介面規格書**（datasheet 式）：暫存器對照、座標解碼公式、四角實測測試向量、語言無關驅動序列、11 步最小實作清單——每條規格標注可信度（✅實測／🔶推測／❔未知） |
-| [`rtl/`](rtl/) | Verilog 原始碼：手刻 I2C master 觸控驅動與手指偵測模組 |
+| I2C 位址（7-bit） | **0x08**（線上寫 = 0x10、讀 = 0x11）。交接文件寫的 0x24 是錯的，靠在 FPGA 上逐一掃描位址才找到。 |
+| SCL 速度 | 約 **1 kHz**。標準的 100 kHz 不穩，4 kHz 可以掃到位址，但讀座標時後段位元組會出錯。 |
+| SCL 接法 | 必須是 **open-drain**，而且要支援 **clock stretching**：晶片收到位址後會把 SCL 壓低，主機要等它放開。v19 把 SCL 從推挽改成 open-drain 之後，才第一次讀到會隨觸控變化的資料。 |
+| 讀取流程 | 每輪先寫暫存器指標 0x00 再連續讀 9 個位元組，讀完把 `rx0 ^ 0x80` 寫回暫存器 0 當作確認。沒有確認時，晶片連續讀一陣子後會卡住（這條只部分確認，見規格書 §5.2）。 |
+| 座標格式 | 大端序：`X = {rx3, rx4}`、`Y = {rx5, rx6}`。實測範圍 X 約 49–755、Y 約 33–408。 |
+| 有沒有手指 | 看 **INT 腳**（低電位 = 有手指），不要看座標：手指放開後晶片會保留最後一筆座標。 |
+| 晶片卡死時 | 重新燒錄 FPGA 不會重置觸控晶片，要**整塊板子斷電再上電**。 |
 
-## 戰績統計（來自真實紀錄）
+不需要外接上拉電阻：板上的 TXS0104 電平轉換器加上 FPGA 內部弱上拉就夠了。
 
-- **24** 個驅動版本，每版對應一個可證偽的假設
-- **60** 次 bitstream 燒錄下載（同一條 scp 指令的 shell history 為證）
-- 單一 terminal session 連續開了 **3 天 6 小時**
-- 外部工具成本：**NT$0**（無邏輯分析儀、無外接電阻——SignalTap + 推理）
+## 快速開始
 
-## 方法論
+1. 把 [`rtl/i2c_touch_config.v`](rtl/i2c_touch_config.v) 和 [`rtl/TOUCH_DETECT.v`](rtl/TOUCH_DETECT.v) 加進你的 Quartus 專案。
+2. 在頂層模組裡，把觸控的 SCL 腳宣告成 **`inout`**（不是 `output`），否則讀不到晶片壓低 SCL 的狀態。
+3. 依 [rtl/README.md](rtl/README.md) 的範例接線：座標從 `oREG_X1` / `oREG_Y1` 出來，手指偵測從 `TOUCH_DETECT` 的 `oTOUCH_detect` 出來。
+4. 燒錄後**把板子斷電再上電一次**，讓觸控晶片從乾淨狀態開始。
 
-1. **量測勝過文件**：交接文件寫位址 0x24，親手掃描量到的是 0x08——相信量到的。
-2. **可證偽假設**：每一版只測一個假設，用板上 SW/HEX/LEDG 讓結果可觀察。
-3. **對死路誠實**：整套官方 cyttsp 開機序列判死、外接上拉電阻的建議被實驗推翻——都記錄在案，不粉飾。
-4. **免費工具原則**：用推理和內建工具補足設備的不足。
+想先確認驅動產生的時序，可以用 Icarus Verilog 跑附的模擬（不需要開發板）：
 
-## AI 協作聲明 / AI Collaboration Disclosure
+```bash
+iverilog -o tb sim/tb_i2c_timing.v rtl/i2c_touch_config.v && vvp tb
+# transaction: 141.0 ms, 138 SCL clocks, avg SCL = 979 Hz, update rate = 7.1 /s
+```
 
-本專案由 **本人主導、與 AI（Anthropic Claude）協作**完成：AI 參與假設生成、Verilog 撰寫與波形分析；**所有硬體實驗、量測、觀察回報與最終驗證均由本人在實體板卡上親手執行**，並多次以實測結果修正 AI 的錯誤判斷（例如外接上拉電阻假說、cyttsp 開機序列路線）。完整的人機協作過程如實記錄於除錯敘事中。
+## 已知限制
 
-This project was human-directed with AI assistance (Anthropic Claude) for hypothesis generation, Verilog drafting, and waveform analysis. All physical experiments, measurements, and final verification were performed by the author on real hardware; several AI hypotheses were overturned by measurement, as documented.
+- **只驗證過一塊板子。** 行為取決於 Terasic 燒在晶片裡的客製韌體，其他來源的 CY8CTMG120 模組不一定適用。
+- **只讀單點觸控。** 多點觸控的格式沒有解出來，`oREG_X2` / `oREG_Y2` 固定為 0。
+- **更新率約每秒 7 次。** 因為匯流排只能跑 1 kHz，一輪讀取加確認約 141 ms（上面的模擬結果；晶片壓 SCL 時會再更慢）。適合點按，不適合快速手寫。
+- **座標沒有校正成像素。** 輸出的是晶片的原始座標，Y 實測只到約 408，不是 480。需要像素座標的話要自己換算。
+- **不含頂層設計。** 頂層（相機顯示、畫面控制等）屬於課程提供的框架，沒有放進來；這裡只有作者自己寫的模組。
 
-## 授權與智慧財產聲明 / License & IP Notice
+## 檔案結構
 
-- 本 repo 內容（Verilog 原始碼、文件、量測數據）均為作者原創，採 [MIT License](LICENSE) 授權。
-- 本專案為**教育與互通性目的之獨立逆向工程**：透過觀察匯流排外部行為重建協定，**不含**任何 Terasic 加密 IP、原廠韌體、廠商手冊內容或第三方 bitstream。
-- This is independent, interoperability-oriented reverse engineering based on external bus observation. No proprietary vendor files are included.
+```
+.
+├── rtl/
+│   ├── i2c_touch_config.v   I2C master：讀觸控晶片、輸出 X/Y 座標
+│   ├── TOUCH_DETECT.v       從 INT 腳判斷手指是否在螢幕上
+│   └── README.md            模組介面與整合方式
+├── sim/
+│   └── tb_i2c_timing.v      量測驅動時序的模擬測試
+├── docs/
+│   ├── 觸控晶片_I2C介面規格書_逆向工程版.md   協定規格書
+│   └── 觸控螢幕從零到成功的工程之旅.md         除錯過程全紀錄
+└── demo.gif
+```
 
----
+## 開發環境
 
-*Hardware: Terasic DE2-115 · VEEK-MT · Quartus (SignalTap) · 純 Verilog，無 NIOS、無外部 MCU*
+- 硬體：Terasic DE2-115（Cyclone IV EP4CE115F29，50 MHz）+ VEEK-MT（800×480 電容觸控）
+- 工具：Quartus（含內建的 SignalTap 邏輯分析儀），沒有使用外部邏輯分析儀或示波器
+- 除錯方式：用板上的指撥開關切換實驗條件，七段顯示器與 LED 顯示讀到的值，SignalTap 看波形
+
+## 關於 AI 協作
+
+這個專案由作者主導，並與 AI（Anthropic Claude）協作完成。AI 負責提出假設、撰寫 Verilog 與分析波形；所有硬體實驗、量測與最終驗證由作者在實機上完成，過程中有幾次是實測結果推翻了 AI 的判斷（例如建議外接上拉電阻、照搬官方 cyttsp 開機流程），都記錄在[除錯過程全紀錄](docs/觸控螢幕從零到成功的工程之旅.md)裡。
+
+## 授權與智慧財產
+
+- 本 repo 的 Verilog、文件與量測數據皆為作者原創，以 [MIT License](LICENSE) 授權。
+- 這是以互通為目的的獨立逆向工程，協定是從匯流排外部行為觀察重建的。repo 中**不包含**任何 Terasic 加密 IP、原廠韌體、廠商手冊內容或第三方 bitstream。
